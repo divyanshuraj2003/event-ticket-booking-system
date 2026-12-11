@@ -1,20 +1,19 @@
 ﻿from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+HEALTH_STATUS = {"status": "ok"}
+
 app = FastAPI(title="Event Ticket Booking System")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-@app.get("/health", status_code=200)
+@app.get("/health")
 def health_check():
-    return {"status": "ok"}
+    return HEALTH_STATUS
