@@ -15,11 +15,12 @@ router = APIRouter(
     dependencies=[Depends(get_current_user)],
 )
 
+ADMIN_REQUIRED = [Depends(require_admin)]
 
-def get_event_or_404(
-    event_id: int,
-    db: Session,
-) -> Event:
+
+# Event helpers
+
+def get_event_or_404(event_id: int, db: Session) -> Event:
     event = db.get(Event, event_id)
 
     if event is None:
@@ -31,6 +32,33 @@ def get_event_or_404(
     return event
 
 
+def save_event(event: Event, db: Session) -> Event:
+    db.add(event)
+    db.commit()
+    db.refresh(event)
+
+    return event
+
+
+def calculate_available_tickets(
+    event: Event,
+    new_total_tickets: int,
+) -> int:
+    reserved_tickets = (
+        event.total_tickets - event.available_tickets
+    )
+
+    if new_total_tickets < reserved_tickets:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Capacity cannot be less than reserved tickets",
+        )
+
+    return new_total_tickets - reserved_tickets
+
+
+# Read endpoints
+
 @router.get(
     "",
     response_model=list[EventResponse],
@@ -38,10 +66,10 @@ def get_event_or_404(
 )
 def list_events(
     db: Session = Depends(get_db),
-):
-    return db.scalars(
-        select(Event).order_by(Event.id)
-    ).all()
+) -> list[Event]:
+    return list(
+        db.scalars(select(Event).order_by(Event.id)).all()
+    )
 
 
 @router.get(
@@ -56,11 +84,13 @@ def get_event(
     return get_event_or_404(event_id, db)
 
 
+# Admin mutation endpoints
+
 @router.post(
     "",
     response_model=EventResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_admin)],
+    dependencies=ADMIN_REQUIRED,
 )
 def create_event(
     data: EventCreate,
@@ -71,18 +101,14 @@ def create_event(
         available_tickets=data.total_tickets,
     )
 
-    db.add(event)
-    db.commit()
-    db.refresh(event)
-
-    return event
+    return save_event(event, db)
 
 
 @router.put(
     "/{event_id}",
     response_model=EventResponse,
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(require_admin)],
+    dependencies=ADMIN_REQUIRED,
 )
 def update_event(
     event_id: int,
@@ -91,33 +117,23 @@ def update_event(
 ) -> Event:
     event = get_event_or_404(event_id, db)
 
-    reserved_tickets = (
-        event.total_tickets - event.available_tickets
+    available_tickets = calculate_available_tickets(
+        event,
+        data.total_tickets,
     )
-
-    if data.total_tickets < reserved_tickets:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Capacity cannot be less than reserved tickets",
-        )
 
     for field, value in data.model_dump().items():
         setattr(event, field, value)
 
-    event.available_tickets = (
-        data.total_tickets - reserved_tickets
-    )
+    event.available_tickets = available_tickets
 
-    db.commit()
-    db.refresh(event)
-
-    return event
+    return save_event(event, db)
 
 
 @router.delete(
     "/{event_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(require_admin)],
+    dependencies=ADMIN_REQUIRED,
     response_class=Response,
 )
 def delete_event(
