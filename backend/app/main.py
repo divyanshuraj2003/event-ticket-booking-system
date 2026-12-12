@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.auth import router as auth_router
 from app.database import Base, engine, get_db
+from app.events import router as events_router
 
 
 @asynccontextmanager
@@ -39,3 +40,4 @@ def health_check():
 
 
 app.include_router(auth_router)
+app.include_router(events_router)
