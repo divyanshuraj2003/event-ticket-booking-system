@@ -6,14 +6,22 @@ from datetime import datetime, timedelta, timezone
 import bcrypt
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import (
+    HTTPAuthorizationCredentials,
+    HTTPBearer,
+)
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import User
-from app.schemas import TokenResponse, UserLogin, UserRegister, UserResponse
+from app.schemas import (
+    TokenResponse,
+    UserLogin,
+    UserRegister,
+    UserResponse,
+)
 
 
 SECRET_KEY = os.getenv("JWT_SECRET_KEY") or secrets.token_hex(32)
@@ -28,7 +36,40 @@ router = APIRouter(
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+# ------------------------------------------------------------------
+# Database helpers
+# ------------------------------------------------------------------
+
+def get_user_by_email(db: Session, email: str) -> User | None:
+    return db.scalar(
+        select(User).where(User.email == email)
+    )
+
+
+# ------------------------------------------------------------------
+# Exception helpers
+# ------------------------------------------------------------------
+
+def unauthorized_exception(
+    detail: str = "Invalid or missing authentication token",
+) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=detail,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def duplicate_email_exception() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Email already registered",
+    )
+
+
+# ------------------------------------------------------------------
 # Password utilities
+# ------------------------------------------------------------------
 
 def hash_password(password: str) -> str:
     return bcrypt.hashpw(
@@ -41,19 +82,23 @@ def verify_password(
     plain_password: str,
     hashed_password: str,
 ) -> bool:
-    if len(plain_password.encode("utf-8")) > 72:
+    password_bytes = plain_password.encode("utf-8")
+
+    if len(password_bytes) > 72:
         return False
 
     try:
         return bcrypt.checkpw(
-            plain_password.encode("utf-8"),
+            password_bytes,
             hashed_password.encode("utf-8"),
         )
     except ValueError:
         return False
 
 
+# ------------------------------------------------------------------
 # JWT utilities
+# ------------------------------------------------------------------
 
 def create_access_token(user: User) -> str:
     expires_at = datetime.now(timezone.utc) + timedelta(
@@ -73,17 +118,26 @@ def create_access_token(user: User) -> str:
     )
 
 
-def unauthorized_exception(
-    detail: str = "Invalid or missing authentication token",
-) -> HTTPException:
-    return HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail=detail,
-        headers={"WWW-Authenticate": "Bearer"},
-    )
+def decode_access_token(token: str) -> int:
+    try:
+        payload = jwt.decode(
+            token,
+            SECRET_KEY,
+            algorithms=[ALGORITHM],
+            options={
+                "require": ["sub", "exp", "role"],
+            },
+        )
+
+        return int(payload["sub"])
+
+    except (jwt.InvalidTokenError, ValueError, TypeError):
+        raise unauthorized_exception() from None
 
 
-# Authentication dependency
+# ------------------------------------------------------------------
+# Authentication and authorization dependencies
+# ------------------------------------------------------------------
 
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(
@@ -94,21 +148,7 @@ def get_current_user(
     if credentials is None:
         raise unauthorized_exception()
 
-    try:
-        payload = jwt.decode(
-            credentials.credentials,
-            SECRET_KEY,
-            algorithms=[ALGORITHM],
-            options={
-                "require": ["sub", "exp", "role"],
-            },
-        )
-
-        user_id = int(payload["sub"])
-
-    except (jwt.InvalidTokenError, ValueError, TypeError):
-        raise unauthorized_exception()
-
+    user_id = decode_access_token(credentials.credentials)
     user = db.get(User, user_id)
 
     if user is None:
@@ -116,8 +156,6 @@ def get_current_user(
 
     return user
 
-
-# RBAC dependency
 
 def require_admin(
     current_user: User = Depends(get_current_user),
@@ -131,7 +169,9 @@ def require_admin(
     return current_user
 
 
-# Registration endpoint
+# ------------------------------------------------------------------
+# Authentication endpoints
+# ------------------------------------------------------------------
 
 @router.post(
     "/register",
@@ -141,16 +181,9 @@ def require_admin(
 def register(
     data: UserRegister,
     db: Session = Depends(get_db),
-):
-    existing_user = db.scalar(
-        select(User).where(User.email == data.email)
-    )
-
-    if existing_user is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Email already registered",
-        )
+) -> User:
+    if get_user_by_email(db, data.email) is not None:
+        raise duplicate_email_exception()
 
     user = User(
         email=data.email,
@@ -162,16 +195,11 @@ def register(
 
     try:
         db.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
 
-        if db.scalar(
-            select(User).where(User.email == data.email)
-        ) is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Email already registered",
-            )
+        if get_user_by_email(db, data.email) is not None:
+            raise duplicate_email_exception() from exc
 
         raise
 
@@ -179,8 +207,6 @@ def register(
 
     return user
 
-
-# Login endpoint
 
 @router.post(
     "/login",
@@ -190,10 +216,8 @@ def register(
 def login(
     data: UserLogin,
     db: Session = Depends(get_db),
-):
-    user = db.scalar(
-        select(User).where(User.email == data.email)
-    )
+) -> TokenResponse:
+    user = get_user_by_email(db, data.email)
 
     if user is None or not verify_password(
         data.password,
@@ -205,5 +229,4 @@ def login(
 
     return TokenResponse(
         access_token=create_access_token(user),
-        token_type="bearer",
     )

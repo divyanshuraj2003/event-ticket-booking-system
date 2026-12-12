@@ -9,7 +9,17 @@ from pydantic import (
 )
 
 
-class UserRegister(BaseModel):
+class AuthCredentials(BaseModel):
+    email: str
+    password: str
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class UserRegister(AuthCredentials):
     model_config = ConfigDict(extra="forbid")
 
     email: str = Field(min_length=1, max_length=255)
@@ -17,9 +27,7 @@ class UserRegister(BaseModel):
 
     @field_validator("email")
     @classmethod
-    def normalize_email(cls, value: str) -> str:
-        value = value.strip().lower()
-
+    def validate_email(cls, value: str) -> str:
         if not value:
             raise ValueError("Email is required")
 
@@ -36,14 +44,8 @@ class UserRegister(BaseModel):
         return value
 
 
-class UserLogin(BaseModel):
-    email: str
-    password: str
-
-    @field_validator("email")
-    @classmethod
-    def normalize_email(cls, value: str) -> str:
-        return value.strip().lower()
+class UserLogin(AuthCredentials):
+    pass
 
 
 class UserResponse(BaseModel):
